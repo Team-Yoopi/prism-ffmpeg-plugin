@@ -1,0 +1,16 @@
+# Build artifacts
+build/
+cmake-build-*/
+
+# FFmpeg binaries (download separately)
+ffmpeg/
+
+# IDE files
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS files
+.DS_Store
+Thumbs.db
