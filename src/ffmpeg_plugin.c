@@ -107,13 +107,17 @@ static void ffmpeg_plugin_shutdown(void) {
 }
 
 static PrismError ffmpeg_plugin_register(PrismPluginRegistry* registry) {
-    (void)registry;
-    /* Registration is handled by the core when it loads this plugin.
-     * The core calls prism_ffmpeg_get_factory() to get the decoder factory.
-     * Direct linking to prism_register_decoder is not needed since the
-     * plugin DLL is loaded dynamically by the core.
+    if (!registry) {
+        return PRISM_ERROR_INVALID_PARAMETER;
+    }
+    /* Register the FFmpeg decoder factory with the core registry. The generic
+     * plugin loader only resolves the four standard exports and invokes this
+     * function with the registry, so registration MUST happen here -- the loader
+     * has no knowledge of the FFmpeg-specific prism_ffmpeg_get_factory() symbol.
+     * Previously this was a no-op that returned PRISM_OK without registering
+     * anything, so the plugin loaded but contributed zero decoders.
      */
-    return PRISM_OK;
+    return prism_register_decoder(registry, PRISM_FFMPEG_PLUGIN_ID, &g_ffmpeg_decoder_factory);
 }
 
 /* ============================================================================
