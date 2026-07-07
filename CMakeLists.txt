@@ -26,8 +26,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 # Find Prism Core headers
 if(NOT PRISM_CORE_DIR)
-    # Default: look in sibling directory
-    set(PRISM_CORE_DIR "${CMAKE_SOURCE_DIR}/../prism-video/Native" CACHE PATH "Path to prism-video/Native")
+    # Default: look in the sibling prism-video-player repo
+    set(PRISM_CORE_DIR "${CMAKE_SOURCE_DIR}/../prism-video-player/Native" CACHE PATH "Path to prism-video-player/Native")
 endif()
 
 # Convert to absolute path to handle relative paths correctly
@@ -37,7 +37,39 @@ if(EXISTS "${PRISM_CORE_DIR}/include/prism/prism.h")
     message(STATUS "Found Prism Core at: ${PRISM_CORE_DIR}")
     message(STATUS "Prism Core include: ${PRISM_CORE_DIR}/include")
 else()
-    message(FATAL_ERROR "Prism Core not found at ${PRISM_CORE_DIR}. Set PRISM_CORE_DIR to point to prism-video/Native")
+    message(FATAL_ERROR "Prism Core not found at ${PRISM_CORE_DIR}. Set PRISM_CORE_DIR to point to prism-video-player/Native")
+endif()
+
+# ============================================================================
+# Prism Core (registry + loader)
+#
+# prism_plugin_register() calls prism_register_decoder(), which the core
+# exports (a dllimport on Windows). The plugin therefore has to LINK a core
+# that exports the registry API -- otherwise the register call is an unresolved
+# symbol (this was why registration used to be a no-op). The two registry/loader
+# sources are self-contained (only prism headers + libc, no Media Foundation /
+# platform code), so a standalone plugin build compiles and links them here.
+# In the integrated product, set PRISM_BUILD_CORE=OFF and link the prism_core
+# built by prism-video-player instead of a private copy.
+# ============================================================================
+
+option(PRISM_BUILD_CORE "Build prism_core from PRISM_CORE_DIR sources and link it into the plugin" ON)
+
+if(PRISM_BUILD_CORE)
+    add_library(prism_core SHARED
+        ${PRISM_CORE_DIR}/src/core/prism_plugin_registry.c
+        ${PRISM_CORE_DIR}/src/core/prism_plugin_loader.c
+    )
+    target_include_directories(prism_core PUBLIC ${PRISM_CORE_DIR}/include)
+    target_compile_definitions(prism_core PRIVATE PRISM_CORE_EXPORTS _CRT_SECURE_NO_WARNINGS)
+    if(WIN32)
+        set_target_properties(prism_core PROPERTIES OUTPUT_NAME "prism_core" PREFIX "" SUFFIX ".dll")
+    elseif(APPLE)
+        set_target_properties(prism_core PROPERTIES OUTPUT_NAME "prism_core" PREFIX "lib" SUFFIX ".dylib")
+    else()
+        set_target_properties(prism_core PROPERTIES OUTPUT_NAME "prism_core" PREFIX "lib" SUFFIX ".so")
+        target_compile_options(prism_core PRIVATE -fPIC)
+    endif()
 endif()
 
 # Find FFmpeg
@@ -142,6 +174,11 @@ target_include_directories(prism_ffmpeg
 
 target_link_directories(prism_ffmpeg PRIVATE ${FFMPEG_LIBRARY_DIRS})
 target_link_libraries(prism_ffmpeg PRIVATE ${FFMPEG_LIBRARIES})
+
+# Link the core so prism_register_decoder resolves (see the Prism Core section).
+if(PRISM_BUILD_CORE)
+    target_link_libraries(prism_ffmpeg PRIVATE prism_core)
+endif()
 
 if(WIN32)
     target_compile_definitions(prism_ffmpeg PRIVATE
@@ -251,6 +288,33 @@ if(BUILD_TESTS)
     message(STATUS "Building test executable: prism_ffmpeg_tests")
 endif()
 
+# Registration test: loads the built plugin and verifies it registers a decoder
+# that prism_find_decoder() selects for real inputs (the any-codec check).
+if(BUILD_TESTS AND PRISM_BUILD_CORE)
+    add_executable(prism_ffmpeg_register_test test/register_test.c)
+    target_include_directories(prism_ffmpeg_register_test PRIVATE ${PRISM_CORE_DIR}/include)
+    target_link_libraries(prism_ffmpeg_register_test PRIVATE prism_core)
+    if(NOT WIN32)
+        target_link_libraries(prism_ffmpeg_register_test PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+    set_target_properties(prism_ffmpeg_register_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+    add_dependencies(prism_ffmpeg_register_test prism_ffmpeg)
+
+    # Stage the plugin + core (and the FFmpeg DLLs on Windows) next to the test
+    # exe so the runtime load of the plugin resolves its dependencies.
+    add_custom_command(TARGET prism_ffmpeg_register_test POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:prism_ffmpeg> $<TARGET_FILE:prism_core>
+            $<TARGET_FILE_DIR:prism_ffmpeg_register_test>)
+    if(WIN32 AND NOT PRISM_USE_SYSTEM_FFMPEG AND EXISTS "${FFMPEG_ROOT}/bin")
+        add_custom_command(TARGET prism_ffmpeg_register_test POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${FFMPEG_ROOT}/bin" $<TARGET_FILE_DIR:prism_ffmpeg_register_test>)
+    endif()
+    message(STATUS "Building registration test: prism_ffmpeg_register_test")
+endif()
+
 # ============================================================================
 # Installation
 # ============================================================================
@@ -260,6 +324,15 @@ install(TARGETS prism_ffmpeg
     RUNTIME DESTINATION ${PRISM_PLUGIN_DIR}
     ARCHIVE DESTINATION ${PRISM_PLUGIN_DIR}
 )
+
+# Ship the core the plugin links against (unless it is provided externally).
+if(PRISM_BUILD_CORE)
+    install(TARGETS prism_core
+        LIBRARY DESTINATION ${PRISM_PLUGIN_DIR}
+        RUNTIME DESTINATION ${PRISM_PLUGIN_DIR}
+        ARCHIVE DESTINATION ${PRISM_PLUGIN_DIR}
+    )
+endif()
 
 # Copy FFmpeg DLLs on Windows
 if(WIN32 AND NOT PRISM_USE_SYSTEM_FFMPEG)
