@@ -321,7 +321,14 @@ static void* decoder_thread_func(void* arg) {
                           (dec->audio_available > audio_threshold);
         unlock_queue(dec);
 
-        if (queue_full && audio_full) {
+        /* VOD: a full video queue ALONE pauses the demux. Decoded video must
+         * never be dropped for seekable sources - when a real-time audio
+         * consumer keeps the ring drained, "queue_full && audio_full" lets the
+         * demux race ahead feeding audio while every decoded video frame that
+         * meets a full queue is discarded (bursts of VIDEO_QUEUE_SIZE frames
+         * followed by ~1s gaps). Live streams keep the combined condition:
+         * dropping is how they stay at the live edge. */
+        if (queue_full && (audio_full || !is_live_stream)) {
 #ifdef _WIN32
             Sleep(5);
 #else
